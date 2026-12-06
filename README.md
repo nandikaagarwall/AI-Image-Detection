@@ -17,6 +17,8 @@ app.py                  Streamlit demo
 detector.py             loads your CIFAKE models (models/) with the notebook's exact preprocessing
 hf_detectors.py         8 pretrained open-source detectors (Community Forensics + 7 Hugging Face models)
 generator.py            image generation: Gemini (google-genai) + Pollinations; reads the key from .env
+watermark.py            AI watermark: visible label + PNG metadata + invisible pixel watermark, and detection
+test_watermark.py       robustness test of the watermark -> evaluation/watermark_report.md
 evaluate.py             CIFAKE models on generated images (+ robustness, CIFAKE reference)
 evaluate_hf.py          ALL detectors on AI images vs real photos -> leaderboard
 fetch_real_photos.py    downloads real photos (Wikimedia Commons, pre-2020) for the evaluation
@@ -104,6 +106,25 @@ How to use it:
 5. **📊 Evaluation log:** click *Add result to evaluation log* under a prediction to collect results, then download them as CSV.
 
 Demo idea: upload a real photo from `evaluation/images/real/`, then generate an AI image of the same subject. Community Forensics separates the two; the CIFAKE models don't.
+
+## AI watermark
+
+Every image generated in the app is stamped (sidebar -> *Watermark generated images*, on by default):
+
+1. **Visible:** a small "AI Generated" label in the bottom-right corner.
+2. **Metadata:** PNG text chunks (`ai_generated`, `ai_generator`, `ai_prompt`, `ai_timestamp`, `ai_id`), written by the Download button.
+3. **Invisible:** a 64-bit payload hidden in the pixels (QIM on 8x8 DCT coefficients of the luma channel).
+
+When you analyse an image, the app checks for the watermark **before** the ML models. If found, the verdict is *AI-GENERATED (watermark detected)*. If not, the models decide as before.
+
+```python
+import watermark
+img = watermark.stamp(img, "Pollinations", prompt)       # after generation
+open("out.png", "wb").write(watermark.to_png_bytes(img))  # keeps the metadata
+print(watermark.inspect(Image.open("out.png")).summary)  # open WITHOUT .convert() so metadata is readable
+```
+
+Run `python test_watermark.py` to measure robustness (writes `evaluation/watermark_report.md`). On the 20 sample images the pixel watermark survives JPEG q60, re-saving and mild noise, with 0 false positives. **Limits:** it does not survive resizing or cropping at a non-multiple-of-8 offset; metadata is lost on any re-encode; the visible label can be cropped; the key is in the source, so this is a provenance marker, not tamper-proof security. Finding no watermark does not mean an image is real.
 
 ## Step 4 — Reproduce the evaluation (optional)
 

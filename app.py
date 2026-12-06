@@ -10,7 +10,6 @@ Run:  streamlit run app.py
 """
 from __future__ import annotations
 
-import io
 import os
 
 import pandas as pd
@@ -19,6 +18,7 @@ from PIL import Image
 
 import detector
 import generator
+import watermark
 
 st.set_page_config(page_title="AI Image Detector", page_icon="🔍", layout="wide")
 
@@ -96,6 +96,12 @@ if backend == "Gemini API":
         except Exception as e:
             st.sidebar.error(str(e))
 
+watermark_on = st.sidebar.checkbox(
+    "Watermark generated images", value=True,
+    help="Adds a visible 'AI Generated' label, PNG metadata and an invisible pixel watermark to every "
+    "image generated here. The detector checks for this watermark before running the ML models.",
+)
+
 st.sidebar.subheader("Detection")
 use_commfor = st.sidebar.checkbox(
     "Use Community Forensics (pretrained)", value=True,
@@ -131,7 +137,8 @@ for err in load_errors:
 
 
 # --------------------------------------------------------------------------- analysis view
-def analyse(img: Image.Image, source: str, truth: str, key: str):
+def analyse(img: Image.Image, source: str, truth: str, key: str, raw: Image.Image | None = None):
+    """`raw` = the image as opened (before .convert) so PNG metadata is still readable."""
     if not models and not commfor:
         st.warning("No detectors available - check the sidebar.")
         return
@@ -146,6 +153,11 @@ def analyse(img: Image.Image, source: str, truth: str, key: str):
         p_final, final_name = ens.p_fake, "CIFAKE ensemble"
     is_ai = p_final >= threshold
 
+    # Watermark check comes first: a found watermark is direct evidence, the ML models are only estimates.
+    wm = watermark.inspect(raw if raw is not None else img)
+    if wm.found:
+        p_final, final_name, is_ai = 1.0, "Watermark", True
+
     c1, c2, c3 = st.columns([2, 1, 2])
     with c1:
         st.image(img, caption=f"{source} · {img.width}x{img.height}", width="stretch")
@@ -153,7 +165,12 @@ def analyse(img: Image.Image, source: str, truth: str, key: str):
         st.image(detector.model_input_preview(img), caption="What a 32x32 CIFAKE model sees",
                  width="stretch")
     with c3:
-        if is_ai:
+        if wm.found:
+            st.error(f"### 🤖 AI-GENERATED (watermark detected)\nFound: **{wm.summary}**")
+            if wm.metadata:
+                st.caption(f"Generator: {wm.metadata.get('ai_generator', '?')} · "
+                           f"{wm.metadata.get('ai_timestamp', '?')} · id {wm.pixel_id or wm.metadata.get('ai_id', '?')}")
+        elif is_ai:
             st.error(f"### 🤖 AI-GENERATED\nP(AI) = **{p_final:.1%}** · {final_name}")
         else:
             st.success(f"### 📷 REAL\nP(real) = **{1 - p_final:.1%}** · {final_name}")
@@ -163,6 +180,9 @@ def analyse(img: Image.Image, source: str, truth: str, key: str):
         if ens is not None:
             m2.metric("CIFAKE ensemble P(AI)", f"{ens.p_fake:.1%}")
         st.progress(p_final, text=f"Final P(AI-generated) = {p_final:.3f}")
+        if not wm.found:
+            st.caption("No watermark found. That does not mean the image is real: watermarks are lost on "
+                       "screenshots, resizing and heavy cropping, and only images made here carry one.")
         if truth != "Unknown":
             correct = (truth == "AI-generated") == is_ai
             st.write(("✅ Correct" if correct else "❌ Wrong") + f" (ground truth: {truth})")
@@ -220,6 +240,8 @@ with tab_gen:
                 else:
                     img = generator.generate_pollinations(prompt)
                     label = "Pollinations"
+            if watermark_on:
+                img = watermark.stamp(img, label, prompt)
             st.session_state.generated = (img, prompt, label)
         except generator.GenerationError as e:
             st.error(str(e))
@@ -230,9 +252,7 @@ with tab_gen:
         img, used_prompt, label = st.session_state.generated
         st.caption(f"Prompt: _{used_prompt}_")
         analyse(img, label, "AI-generated", "gen")
-        buf = io.BytesIO()
-        img.save(buf, format="PNG")
-        st.download_button("⬇️ Download generated image", buf.getvalue(), "generated.png", "image/png")
+        st.download_button("⬇️ Download generated image", watermark.to_png_bytes(img), "generated.png", "image/png")
 
 with tab_up:
     up = st.file_uploader("Upload a real photo or an AI-generated image",
@@ -240,7 +260,8 @@ with tab_up:
     truth = st.radio("Ground truth (optional, for the evaluation log)",
                      ["Unknown", "Real", "AI-generated"], horizontal=True)
     if up is not None:
-        analyse(Image.open(up).convert("RGB"), f"Upload: {up.name}", truth, "up")
+        raw = Image.open(up)
+        analyse(raw.convert("RGB"), f"Upload: {up.name}", truth, "up", raw=raw)
 
 with tab_log:
     hist = st.session_state.history
